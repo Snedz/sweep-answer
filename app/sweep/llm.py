@@ -58,7 +58,8 @@ def parse_json(raw: str) -> dict:
     raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S)
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
-        return {}
+        m2 = re.search(r'"answer"\s*:\s*"([^"]*)"', raw)       # truncated JSON: salvage the answer field
+        return {"answer": m2.group(1).strip(), "source": 0, "quote": ""} if m2 else {}
     try:
         d = json.loads(m.group(0))
     except Exception:

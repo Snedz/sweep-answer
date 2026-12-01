@@ -34,6 +34,9 @@ check("text answer grounded", r["answer"], "Ulm")
 class Boom:
     def pick(self, *a): raise RuntimeError("gpu fell over")
 check("model crash -> rule fallback", P.answer("When was Albert Einstein born?", url=os.path.join(SITE, "a.html"), llm=Boom(), budget=20)["answer"], "March 14, 1879")
+check("unparseable model reply -> rule value", run({})["answer"], "March 14, 1879")
+from sweep.llm import parse_json
+check("truncated json salvaged", parse_json('{"answer": "March 14, 1879", "sour')["answer"], "March 14, 1879")
 # contract: placeholder + silent stdout + odd spellings, no server
 out = tempfile.mkdtemp()
 env = dict(os.environ, SWEEP_NO_MODEL="1", SWEEP_WORK=tempfile.mkdtemp(), SWEEP_OUTPUT=out)

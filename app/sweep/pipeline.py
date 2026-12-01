@@ -286,6 +286,8 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
                     exc.insert(0, (i, line))
             out = llm.pick(question, q.kind, [(pages[i].url, t) for i, t in exc[:9]])
             note("llm", out)
+            if "answer" not in out:            # unparseable reply is not a refusal: let the rules answer
+                raise ValueError("unparseable model reply")
             a = out.get("answer", "")
             src = out.get("source", 0)
             if a:
