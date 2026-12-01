@@ -34,6 +34,16 @@ check("text answer grounded", r["answer"], "Ulm")
 class Boom:
     def pick(self, *a): raise RuntimeError("gpu fell over")
 check("model crash -> rule fallback", P.answer("When was Albert Einstein born?", url=os.path.join(SITE, "a.html"), llm=Boom(), budget=20)["answer"], "March 14, 1879")
+Path(SITE, "m.html").write_text("<html><title>Ethiopia</title><body><p>The highest mountain in Ethiopia is Ras Dashen, at 4,550 metres.</p></body></html>")
+class Seq:
+    def __init__(self, *outs): self.outs = list(outs)
+    def pick(self, q, kind, exc): return dict(self.outs.pop(0) if len(self.outs) > 1 else self.outs[0])
+mq = "What is the highest mountain in Ethiopia?"
+check("number for which-thing -> re-ask gets name",
+      P.answer(mq, url=os.path.join(SITE, "m.html"), llm=Seq({"answer": "4,550 metres", "source": 1, "quote": ""},
+               {"answer": "Ras Dashen", "source": 1, "quote": ""}), budget=20)["answer"], "Ras Dashen")
+check("number again after re-ask -> no answer",
+      P.answer(mq, url=os.path.join(SITE, "m.html"), llm=Fake({"answer": "4,550 metres", "source": 1, "quote": ""}), budget=20)["answer"], "")
 check("unparseable model reply -> rule value", run({})["answer"], "March 14, 1879")
 from sweep.llm import parse_json
 check("truncated json salvaged", parse_json('{"answer": "March 14, 1879", "sour')["answer"], "March 14, 1879")

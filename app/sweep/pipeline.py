@@ -98,6 +98,13 @@ def _passages(pages: list[W.Page], q: X.Q, top: int = 8):
     return out[:top]
 
 
+_SUPER = re.compile(r"\b(?:what|which)\b.*\b(?:highest|tallest|largest|biggest|longest|deepest|oldest|smallest|most\s+\w+|first|fastest|busiest)\s+[a-z]+", re.I)
+
+
+def _wants_name(question: str, q) -> bool:
+    return q.kind == "text" and bool(_SUPER.search(question)) and not re.search(r"\bhow\b", question, re.I)
+
+
 def _clean_answer(a: str, q: X.Q, text: str) -> str:
     a = a.strip().strip('"').strip()
     a = re.sub(r"^(?:the answer is|answer:)\s*", "", a, flags=re.I).strip(" .;")
@@ -289,6 +296,13 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
             if "answer" not in out:            # unparseable reply is not a refusal: let the rules answer
                 raise ValueError("unparseable model reply")
             a = out.get("answer", "")
+            if a and _wants_name(question, q) and re.match(r"^[\d.,\s]+", a) and end - time.time() > 4:
+                # "highest mountain in X" answered with its height: ask once more for the name
+                note("number for a which-thing question -> re-ask", a)
+                out = llm.pick(question + " (Answer with the name, not a number or measurement.)", q.kind,
+                               [(pages[i].url, t) for i, t in exc[:9]])
+                note("llm", out)
+                a = out.get("answer", "") if not re.match(r"^[\d.,\s]+", out.get("answer", "")) else ""
             src = out.get("source", 0)
             if a:
                 order = ([exc[src - 1][0]] if 0 < src <= len(exc) else []) + [i for i, _ in exc] + list(range(len(pages)))
