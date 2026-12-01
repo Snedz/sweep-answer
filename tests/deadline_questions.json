@@ -1,0 +1,8 @@
+{"note": "Dual-use set: the questions our deadline tracker asks every day, against live official pages. Answers checked by hand on Nov 30 2026.",
+ "questions": [
+  {"question": "When does the AMD AI League end?", "url": "https://lablab.build/ai-hackathons/amd-lablab-ai-academy-challenge", "answer": ["December 1", "Dec 1", "Dec 1, 2026", "Sep 1 – Dec 1, 2026"]},
+  {"question": "How many points is Match 4 worth in the AMD AI League?", "url": "https://lablab.build/ai-hackathons/amd-lablab-ai-academy-challenge", "answer": ["1,800", "1800", "1,800 pts"]},
+  {"question": "What is the first place cash prize for the AMD AI League podium?", "url": "https://lablab.build/ai-hackathons/amd-lablab-ai-academy-challenge", "answer": ["$2,500"]},
+  {"question": "How many hours of GPU session time per day do AMD AI League participants get?", "url": "https://lablab.build/ai-hackathons/amd-lablab-ai-academy-challenge", "answer": ["3 hours"]},
+  {"question": "How much persistent storage does each AMD AI League user get?", "url": "https://lablab.build/ai-hackathons/amd-lablab-ai-academy-challenge", "answer": ["25 GB"]}
+ ]}

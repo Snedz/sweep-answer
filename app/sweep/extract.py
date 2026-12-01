@@ -15,7 +15,7 @@ would should will shall may might must has have had per vs""".split())
 MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
 UNITS = (r"(?:%|percent|GB|GiB|TB|MB|kB|KB|Gbps|Mbps|GB/s|TB/s|MHz|GHz|Hz|W|kW|MW|V|mAh|Wh|kWh|mm|cm|km|m|in(?:ch(?:es)?)?|ft|feet|"
          r"kg|g|lb|lbs|oz|°C|°F|C|F|hours?|hrs?|minutes?|mins?|seconds?|s|days?|weeks?|months?|years?|"
-         r"cores?|threads?|TFLOPS|PFLOPS|FLOPS|tokens?|people|employees|stores|users|seats|pages|km/h|mph|L|ml|litres?|liters?)")
+         r"cores?|threads?|pts|points|TFLOPS|PFLOPS|FLOPS|tokens?|people|employees|stores|users|seats|pages|km/h|mph|L|ml|litres?|liters?)")
 CURRENCY = r"(?:US\$|C\$|CA\$|A\$|\$|€|£|¥|₹|USD|EUR|GBP|CAD|JPY|INR)"
 
 PATTERNS = {
@@ -30,7 +30,7 @@ PATTERNS = {
     "measure": re.compile(rf"\b\d[\d,]*(?:\.\d+)?\s?{UNITS}(?![A-Za-z])"),
     "number": re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?:\s?(?:million|billion|trillion|thousand))?(?![\w])"),
     "code": re.compile(r"\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9][A-Z0-9-]{2,20}\b"),
-    "person": re.compile(r"\b(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)?\s?[A-Z][a-zà-ÿ'’-]+(?:\s(?:[A-Z]\.|van|von|de|da|del|la|le|bin|al)?\s?[A-Z][a-zà-ÿ'’-]+){1,3}\b"),
+    "person": re.compile(r"\b(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)?[ ]?[A-Z][a-zà-ÿ'’-]+(?:[ ](?:[A-Z]\.|van|von|de|da|del|la|le|bin|al)?[ ]?[A-Z][a-zà-ÿ'’-]+){1,3}\b"),
 }
 
 
@@ -64,6 +64,8 @@ def analyse(q: str) -> Q:
         if re.search(pat, ql):
             kind = k
             break
+    if re.search(r"\bhow many (hours|minutes|seconds|days|weeks|months|years|points|pts|gb|tb|mb|watts|km|miles|kg|pounds|calories)\b", ql):
+        kind = "measure"
     if kind == "date" and re.search(r"\bwhat year|which year\b", ql):
         kind = "year"
     terms = [t for t in re.findall(r"[a-z0-9][a-z0-9.+-]*", ql) if t not in STOP and len(t) > 1]

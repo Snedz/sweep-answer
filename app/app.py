@@ -83,23 +83,45 @@ def ensure_server(wait_ready: float) -> bool:
 
 def parse(argv):
     p = argparse.ArgumentParser()
-    p.add_argument("--query", "--question", "--q", dest="query")
-    p.add_argument("--query-id", "--id", "--qid", dest="qid")
-    p.add_argument("--url", "--start-url", "--website", "--site", dest="url")
-    p.add_argument("--corpus", dest="corpus")
-    p.add_argument("--input", dest="input")
+    p.add_argument("--query", "--question", "--q", "-q", "--prompt", "--request", dest="query")
+    p.add_argument("--query-id", "--id", "--qid", "--query_id", "--request-id", "--task-id", dest="qid")
+    p.add_argument("--url", "--start-url", "--start_url", "--website", "--site", "--start", dest="url")
+    p.add_argument("--corpus", "--pages", dest="corpus")
+    p.add_argument("--input", "--input-file", dest="input")
+    p.add_argument("--output-dir", "--output", "--out", dest="outdir")
     p.add_argument("--index", nargs="?", const="", default=None)
     p.add_argument("--stdout", action="store_true")
     p.add_argument("rest", nargs="*")
-    a = p.parse_args(argv)
+    a, _unknown = p.parse_known_args(argv)
+    if a.outdir:
+        global OUT
+        OUT = Path(a.outdir)
     if a.input:
-        d = json.loads(Path(a.input).read_text())
+        raw = Path(a.input).read_text()
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            d = json.loads(raw.strip().splitlines()[0])   # JSONL: first request
+        if isinstance(d, dict) and isinstance(d.get("queries") or d.get("requests"), list):
+            d = (d.get("queries") or d.get("requests"))
         d = d[0] if isinstance(d, list) else d
         a.query = a.query or d.get("query") or d.get("question")
         a.url = a.url or d.get("url") or d.get("start_url")
         a.qid = a.qid or d.get("query_id") or d.get("id") or Path(a.input).stem
-    if not a.query and a.rest:
-        a.query = " ".join(a.rest)
+    import re as _re
+    rest = list(a.rest)
+    if not a.qid:   # an id-like positional (query_01, q3) is the id, the rest is the question
+        ids = [r for r in rest if _re.fullmatch(r"(?:query|q|task|req)[_-]?\d+", r)]
+        if ids:
+            a.qid = ids[0]
+            rest.remove(ids[0])
+    if not a.url:
+        urls = [r for r in rest if _re.match(r"https?://\S+$", r)]
+        if urls:
+            a.url = urls[0]
+            rest.remove(urls[0])
+    if not a.query and rest:
+        a.query = " ".join(rest)
     return a
 
 

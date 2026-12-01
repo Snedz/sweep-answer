@@ -235,7 +235,8 @@ def fetch_many(urls: list[str], deadline: float, per: float = 6.0) -> list[Page]
 
 # ------------------------------------------------------------------ search (keyless)
 import os
-SEARCH_BASE = os.environ.get("SWEEP_SEARCH_BASE", "")   # tests only: point search at a local fake web
+SEARCH_BASE = os.environ.get("SWEEP_SEARCH_BASE", "")
+SNIP: dict[str, str] = {}   # result url -> title+snippet text, used to spot junk result lists   # tests only: point search at a local fake web
 
 
 def _bing(q: str, timeout: float) -> list[str]:
@@ -243,8 +244,12 @@ def _bing(q: str, timeout: float) -> list[str]:
         url = SEARCH_BASE + "/bing" if SEARCH_BASE else "https://www.bing.com/search"
         r = _S.get(url, params={"q": q, "setlang": "en", "cc": "US"}, timeout=timeout)
         res = []
-        for m in re.finditer(r'<li class="b_algo".*?<h2.*?<a[^>]*href="([^"]+)"', r.text, re.S):
-            u = H.unescape(m.group(1))
+        for m in re.finditer(r'<li class="b_algo"(.*?)</li>', r.text, re.S):
+            a = re.search(r'<h2.*?<a[^>]*href="([^"]+)"', m.group(1), re.S)
+            if not a:
+                continue
+            u = H.unescape(a.group(1))
+            SNIP[u.split("#")[0]] = re.sub(r"<[^>]+>", " ", m.group(1))[:600]
             k = re.search(r"[?&]u=a1([^&]+)", u)
             if k:
                 s = k.group(1)
@@ -254,6 +259,7 @@ def _bing(q: str, timeout: float) -> list[str]:
                 except Exception:
                     continue
             if u.startswith("http"):
+                SNIP[u] = re.sub(r"<[^>]+>", " ", m.group(1))[:600]
                 res.append(u)
         return res[:8]
     except Exception:
@@ -301,8 +307,10 @@ def search(q: str, deadline: float, keywords: list[str] | None = None) -> list[s
     ex.shutdown(wait=False, cancel_futures=True)
     stems = {w.lower()[:4] for w in re.findall(r"[A-Za-z0-9]+", kw) if len(w) > 2}
     def relevant(u):
-        words = {w.lower()[:4] for w in re.findall(r"[A-Za-z0-9]+", up.unquote(u)) if len(w) > 2}
+        words = {w.lower()[:4] for w in re.findall(r"[A-Za-z0-9]+", up.unquote(u) + " " + SNIP.get(u, "")) if len(w) > 2}
         return len(words & stems) >= 1
+    # an engine whose list shares no word with the query is serving junk (bot wall): drop that list
+    lists = [L if j == 0 or any(relevant(u) for u in L) else [] for j, L in enumerate(lists)]
     out, seen = [], set()
     for i in range(8):
         for j, L in enumerate(lists):
@@ -310,8 +318,6 @@ def search(q: str, deadline: float, keywords: list[str] | None = None) -> list[s
                 u = L[i]
                 key = u.rstrip("/")
                 if key in seen or re.search(r"(youtube|facebook|instagram|tiktok|pinterest|linkedin|x)\.com/", u):
-                    continue
-                if j > 0 and not relevant(u):
                     continue
                 seen.add(key)
                 out.append(u)

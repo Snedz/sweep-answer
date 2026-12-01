@@ -96,9 +96,17 @@ def _stem(w: str) -> str:
 
 
 def _deterministic(ranked, q: X.Q) -> tuple[str, int, float]:
-    """Line-level typed extraction: the candidate sitting in the line/cell that shares most words with the question."""
-    if not ranked or q.kind == "text":
+    c = _det_cands(ranked, q)
+    if not c:
         return "", -1, 0.0
+    sc, cand, i, _ = c[0]
+    return cand, i, round(min(0.6, 0.2 + 0.08 * sc), 2)
+
+
+def _det_cands(ranked, q: X.Q) -> list:
+    """Line-level typed extraction: candidates sitting in the line/cell that shares most words with the question."""
+    if not ranked or q.kind == "text":
+        return []
     qs = {_stem(t) for t in q.terms}
     import math
     all_lines = [l for _, _, t, _ in ranked[:6] for l in t.split("\n")]
@@ -108,7 +116,7 @@ def _deterministic(ranked, q: X.Q) -> tuple[str, int, float]:
         df = sum(1 for l in all_lines if st in {_stem(w) for w in X.tok(l)})
         wt[st] = math.log(1 + N / (1 + df))
     W_ = lambda ws: sum(wt.get(w, 0) for w in ws & qs)
-    best = (0.0, "", -1)
+    found = {}
     top = ranked[0][0] or 1.0
     for rank_i, (s, i, t, cands) in enumerate(ranked[:6]):
         if not cands:
@@ -135,11 +143,9 @@ def _deterministic(ranked, q: X.Q) -> tuple[str, int, float]:
                         sc -= min(2.0, min(abs(cp - x) for x in pos) / 60)
                     if q.kind in ("measure",) and not X.PATTERNS["measure"].fullmatch(c):
                         sc -= 1.0
-                    if sc > best[0]:
-                        best = (sc, c, i)
-    if not best[1]:
-        return "", -1, 0.0
-    return best[1], best[2], round(min(0.6, 0.2 + 0.08 * best[0]), 2)
+                    if sc > found.get(c, (-1,))[0]:
+                        found[c] = (sc, c, i, line[:200])
+    return sorted(found.values(), key=lambda x: -x[0])
 
 
 def answer(question: str, url: str | None = None, corpus: str | None = None, budget: float | None = None,
@@ -208,7 +214,11 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
     det, det_i, det_conf = _deterministic(ranked, q)
     if llm is not None and end - time.time() > 3:
         try:
-            out = llm.pick(question, q.kind, [(pages[i].url, t) for i, t in exc])
+            dc = _det_cands(ranked, q)[:3]
+            for _, _, i, line in dc:          # make sure the rule-picked lines are in front of the model
+                if not any(line[:80] in t for _, t in exc):
+                    exc.insert(0, (i, line))
+            out = llm.pick(question, q.kind, [(pages[i].url, t) for i, t in exc[:9]])
             note("llm", out)
             a = out.get("answer", "")
             src = out.get("source", 0)
@@ -234,8 +244,12 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
             note("llm error", repr(e)[:200])
             llm = None
     if llm is None and not ans and det:
-        ans, page_i, conf = det, det_i, det_conf
-        note("deterministic", ans)
+        floor = float(os.environ.get("SWEEP_MIN_CONF", "0.4"))
+        if det_conf >= floor:
+            ans, page_i, conf = _clean_answer(det, q, pages[det_i].text), det_i, det_conf
+            note("deterministic", ans, det_conf)
+        else:
+            note("deterministic below floor -> refuse", det, det_conf)
     if not ans:
         return {"answer": "", "citations": [], "confidence": 0.0, "trace": trace}
     pg = pages[page_i]
