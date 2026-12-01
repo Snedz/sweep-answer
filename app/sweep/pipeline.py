@@ -271,6 +271,18 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
                         break
                 if not ans:
                     note("llm answer not on any fetched page -> dropped", a)
+                    # the model reformatted a value it did see ("1879-03-14" for "March 14, 1879"):
+                    # take the typed value from its (grounded) quote, else the rule extractor's pick
+                    quote = out.get("quote", "")
+                    qi = next((i for i in dict.fromkeys(order) if quote and X.grounded(quote, pages[i].text)), None)
+                    qc = X.candidates(q.kind, quote, q) if (qi is not None and q.kind != "text") else []
+                    qc = [c for c in qc if not any(c != o and c in o for o in qc)]
+                    if qc:
+                        ans, page_i = _clean_answer(qc[0], q, pages[qi].text), qi
+                        note("value from quote", ans)
+                    elif det and det_conf >= float(os.environ.get("SWEEP_MIN_CONF", "0.3")):
+                        ans, page_i = _clean_answer(det, q, pages[det_i].text), det_i
+                        note("rule value after dropped llm answer", ans)
             if ans:
                 conf = 0.55
                 if det and X.norm(det) in X.norm(ans) or (ans and X.norm(ans) in X.norm(det or "#")):

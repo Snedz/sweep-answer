@@ -27,6 +27,7 @@ jobs:
           uv venv -p 3.12 .venv && . .venv/bin/activate
           uv pip install requests beautifulsoup4 lxml pypdf
           python tests/eval.py tests/fixture_questions.json
+          python tests/test_unit.py
       - name: deps layer (python 3.14 wheels into /app/vendor)
         run: |
           mkdir -p L1/app/vendor
