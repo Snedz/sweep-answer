@@ -1,0 +1,21 @@
+name: size
+# Measures the uncompressed size of a pushed tag (the contract caps it at 60 GiB) by streaming
+# every layer through gunzip. Read-only.
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {required: true, default: v5}
+permissions: {contents: read, packages: read}
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: imjasonh/setup-crane@v0.4
+      - run: |
+          IMG=ghcr.io/${GITHUB_REPOSITORY,,}:${{ inputs.tag }}
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          total=0
+          for d in $(crane manifest "$IMG" | jq -r '.layers[].digest'); do
+            n=$(crane blob "$IMG@$d" | gunzip -c | wc -c); total=$((total+n)); echo "$d $n"
+          done
+          python3 -c "print(f'UNCOMPRESSED: {$total/2**30:.1f} GiB (limit 60)')" | tee -a $GITHUB_STEP_SUMMARY
