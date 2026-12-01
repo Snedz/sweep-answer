@@ -1,0 +1,32 @@
+name: ghcr-public
+# Sets the user-owned GHCR package public. Used after a reviewed-clean
+# secret scan of ghcr.io/snedz/sweep-answer:v6. Local gh token has no
+# packages scope, so this has to run in Actions with packages: write.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: set package visibility public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PKG=sweep-answer
+          if gh api --method PATCH "/user/packages/container/${PKG}/visibility" -f visibility=public; then
+            echo "PATCH /user/packages/container/${PKG}/visibility succeeded" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif gh api --method PATCH "/user/packages/container/${PKG}" -f visibility=public; then
+            echo "PATCH /user/packages/container/${PKG} succeeded" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "GITHUB_TOKEN could not change visibility." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Manual step (token needs write:packages):" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  gh auth refresh -s write:packages,read:packages,repo" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  gh api --method PATCH /user/packages/container/sweep-answer/visibility -f visibility=public" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  UI: https://github.com/users/Snedz/packages/container/sweep-answer/settings" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          gh api "/user/packages/container/${PKG}" --jq '{name,visibility,html_url}' | tee -a "$GITHUB_STEP_SUMMARY"
