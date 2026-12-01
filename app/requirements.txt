@@ -1,0 +1,6 @@
+# torch comes from the mandated ROCm base image; never pin another one here.
+transformers==5.24.1
+requests==2.34.2
+beautifulsoup4==4.15.0
+lxml==6.2.1
+pypdf==7.2.0

@@ -1,0 +1,63 @@
+name: image
+# Builds the submission image on the mandated ROCm base WITHOUT unpacking it (the base is ~29 GiB):
+# crane appends three layers (python deps, model weights, app) to the untouched base, so the
+# base layer digests stay byte-identical for the harness's layer-identity check.
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {description: "image tag", default: "v1"}
+      model: {description: "HF model id", default: "Qwen/Qwen3-4B-Instruct-2507"}
+permissions:
+  contents: read
+  packages: write
+env:
+  BASE: rocm/pytorch:rocm10.0_ubuntu26.04_py3.14_pytorch_release_2.13.0
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: imjasonh/setup-crane@v0.4
+      - name: free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
+      - name: offline tests (deterministic path)
+        run: |
+          uv venv -p 3.12 .venv && . .venv/bin/activate
+          uv pip install requests beautifulsoup4 lxml pypdf
+          python tests/eval.py tests/fixture_questions.json
+      - name: deps layer (python 3.14 wheels into /app/vendor)
+        run: |
+          mkdir -p L1/app/vendor
+          uv pip install --target L1/app/vendor --python-version 3.14 --python-platform x86_64-manylinux_2_28 \
+            --only-binary :all: -r app/requirements.txt
+          # torch and friends come from the base image; never ship a second copy
+          rm -rf L1/app/vendor/torch* L1/app/vendor/nvidia* L1/app/vendor/triton* || true
+          tar -C L1 -cf deps.tar app
+          du -sh deps.tar
+      - name: model layer
+        run: |
+          uv run --no-project --with huggingface_hub python -c "from huggingface_hub import snapshot_download as s; s('${{ inputs.model }}', local_dir='L2/models/llm', allow_patterns=['*.json','*.safetensors','*.txt','*.jinja'])"
+          rm -rf L2/models/llm/.cache; ls -la L2/models/llm
+          test -f L2/models/llm/tokenizer.json && test -f L2/models/llm/config.json
+          tar -C L2 -cf model.tar models
+          du -sh model.tar
+      - name: app layer
+        run: |
+          mkdir -p L3/app/output L3/app/input && cp -r app/* L3/app/ && chmod -R a+rwX L3/app/output L3/app/input
+          tar -C L3 -cf app.tar app
+      - name: assemble + push
+        run: |
+          IMG=ghcr.io/${GITHUB_REPOSITORY,,}:${{ inputs.tag }}
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          crane append -b "$BASE" -f deps.tar -f model.tar -f app.tar -t "$IMG.tmp"
+          crane mutate "$IMG.tmp" -t "$IMG" \
+            --workdir /app \
+            --env SWEEP_MODEL_DIR=/models/llm --env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1 \
+            --env TOKENIZERS_PARALLELISM=false --env PYTHONDONTWRITEBYTECODE=1 \
+            --cmd /bin/bash,-c,"python3 /app/sweep/server.py >>/tmp/sweep-server.out 2>&1 & exec sleep infinity"
+          crane digest "$IMG"
+          crane manifest "$IMG" | head -c 400
+          echo "IMAGE=$IMG" >> $GITHUB_STEP_SUMMARY
+          echo "DIGEST=$(crane digest $IMG)" >> $GITHUB_STEP_SUMMARY
