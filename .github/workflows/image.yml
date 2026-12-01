@@ -62,3 +62,11 @@ jobs:
           crane manifest "$IMG" | head -c 400
           echo "IMAGE=$IMG" >> $GITHUB_STEP_SUMMARY
           echo "DIGEST=$(crane digest $IMG)" >> $GITHUB_STEP_SUMMARY
+      - name: verify base layers untouched + sizes
+        run: |
+          IMG=ghcr.io/${GITHUB_REPOSITORY,,}:${{ inputs.tag }}
+          crane manifest "$BASE" | jq -r '.layers[].digest' > base.txt
+          crane manifest "$IMG"  | jq -r '.layers[].digest' > img.txt
+          head -n $(wc -l < base.txt) img.txt | diff - base.txt && echo "BASE LAYERS IDENTICAL ($(wc -l < base.txt) layers)" | tee -a $GITHUB_STEP_SUMMARY
+          crane manifest "$IMG" | jq '[.layers[].size]|add/1073741824' | xargs printf "compressed image size: %.1f GiB\n" | tee -a $GITHUB_STEP_SUMMARY
+          crane config "$IMG" | jq -c '.config | {Env, Cmd, WorkingDir}' | tee -a $GITHUB_STEP_SUMMARY
