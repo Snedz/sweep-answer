@@ -44,6 +44,10 @@ check("number for which-thing -> re-ask gets name",
                {"answer": "Ras Dashen", "source": 1, "quote": ""}), budget=20)["answer"], "Ras Dashen")
 check("number again after re-ask -> no answer",
       P.answer(mq, url=os.path.join(SITE, "m.html"), llm=Fake({"answer": "4,550 metres", "source": 1, "quote": ""}), budget=20)["answer"], "")
+from sweep.extract import analyse  # noqa: E402
+check("page spelling restored", P._clean_answer("1234567", analyse("What was the population of Aldermoor?"), "Population (2020): 1,234,567 people"), "1,234,567")
+check("page spelling + scale", P._clean_answer("4210", analyse("What was total revenue in fiscal 2025?"), "Total revenue was 4,210 million dollars"), "4,210 million dollars")
+check("iso date -> page words", P._clean_answer("2026-12-01", analyse("When does the league end?"), "Runs until December 1, 2026."), "December 1, 2026")
 check("unparseable model reply -> rule value", run({})["answer"], "March 14, 1879")
 from sweep.llm import parse_json
 check("truncated json salvaged", parse_json('{"answer": "March 14, 1879", "sour')["answer"], "March 14, 1879")

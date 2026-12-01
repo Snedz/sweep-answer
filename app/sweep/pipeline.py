@@ -112,6 +112,23 @@ def _clean_answer(a: str, q: X.Q, text: str) -> str:
         y = re.findall(r"\b(1[5-9]\d\d|20\d\d)\b", a)
         if len(y) == 1 and a != y[0]:
             a = y[0]
+    # the model dropped the thousands separators ("4210" for "4,210"): use the page's own spelling
+    if re.fullmatch(r"[$€£]?\d{4,}(?:\.\d+)?", a):
+        digits = re.sub(r"\D", "", a.split(".")[0])
+        pat = r"(?<![\d,])" + r",?".join(digits) + r"(?![\d,])"
+        m = re.search(pat, text)
+        if m and "," in m.group(0):
+            a = a.replace(a.lstrip("$€£").split(".")[0], m.group(0), 1)
+    # ISO date the page also states in words ("2026-12-01" -> "December 1, 2026")
+    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", a)
+    if iso and q.kind in ("date", "text"):
+        mon = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+               "October", "November", "December"][int(iso.group(2)) - 1]
+        d = str(int(iso.group(3)))
+        m = (re.search(rf"\b{mon}\.?\s+{d}(?:st|nd|rd|th)?,?\s+{iso.group(1)}\b", text)
+             or re.search(rf"\b{d}(?:st|nd|rd|th)?\s+{mon}\.?,?\s+{iso.group(1)}\b", text))
+        if m:
+            a = m.group(0)
     if q.kind in ("price", "number") and re.fullmatch(r"[$€£]?\d[\d,.]*", a):
         m = re.search(re.escape(a) + r"\s?(million|billion|trillion|thousand)(\s(?:dollars|euros|pounds|USD|EUR))?", text, re.I)
         if m:
