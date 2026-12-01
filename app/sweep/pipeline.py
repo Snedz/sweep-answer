@@ -51,6 +51,7 @@ def _rank_links(pg: W.Page, q: X.Q, k: int = 5, same_site=True) -> list[str]:
 def _passages(pages: list[W.Page], q: X.Q, top: int = 8):
     items = []   # (page_idx, text)
     for i, pg in enumerate(pages):
+        pg.lines = [l for l in pg.lines if not re.match(r"^\s*(↑|\^|Retrieved \d)", l)]   # reference lists are noise
         for _, c in X.chunks(pg.lines):
             items.append((i, c))
         if pg.extra:
@@ -69,6 +70,30 @@ def _passages(pages: list[W.Page], q: X.Q, top: int = 8):
         if q.kind != "text":
             bonus *= 1.35 if cands else 0.6
         out.append((s * bonus, i, t, cands))
+    # "label: value" fact lines (infoboxes, spec tables) whose label names the asked attribute rank first:
+    # BM25 under-scores them because they repeat no question word but the one that matters.
+    unq = re.sub(r'"[^"]*"', " ", q.text)
+    ent = {_stem(w) for ph in re.findall(r"\b(?:[A-Z][\w.+-]*\s?){1,4}", unq[1:]) for w in X.tok(ph)}
+    attr = {_stem(t) for t in q.terms} - ent or {_stem(t) for t in q.terms}
+    top_s = max((o[0] for o in out), default=1.0) or 1.0
+    for i, pg in enumerate(pages):
+        facts = []
+        allL = (pg.lines + pg.extra)[:4000]
+        about = not ent or bool(ent & {_stem(w) for w in X.tok(pg.title)})
+        for k, l in enumerate(allL):
+            m = re.match(r"^\s*(?:footer: )?([^:]{1,40}):\s+(.{1,160})$", l)
+            if m and {_stem(w) for w in X.tok(m.group(1))} & attr:
+                if about:
+                    facts.append(l)
+                else:   # a list page (250 countries): keep only the fact block under the asked-about entity
+                    ctx = " ".join(allL[max(0, k - 4):k + 1])
+                    if ent <= {_stem(w) for w in X.tok(ctx)}:
+                        facts.append(" / ".join(allL[max(0, k - 4):k + 1]) if len(facts) < 3 else l)
+        if facts:
+            t = "\n".join(facts[:8])
+            cands = X.candidates(q.kind, t, q) if q.kind != "text" else []
+            if q.kind == "text" or cands:
+                out.append((top_s * 1.05 * (1.0 if pg.depth == 0 or pg.rank == 0 else 0.9), i, t, cands))
     out.sort(key=lambda x: -x[0])
     return out[:top]
 
