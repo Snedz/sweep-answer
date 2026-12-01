@@ -115,17 +115,23 @@ def parse_html(raw: str, url: str) -> Page:
         elif h.lower().startswith("mailto:"):
             pg.extra.append(f"email: {up.unquote(h[7:]).split('?')[0]}")
     # links (before we strip nav: navigation is how we find the next page)
-    seen = set()
+    seen = {}
     for a in soup.find_all("a", href=True):
         h = a["href"].strip()
         if h.startswith(("#", "javascript:", "mailto:", "tel:")):
             continue
         absu = up.urljoin(url, h).split("#")[0]
-        if not absu.startswith("http") or absu in seen:
+        if not absu.startswith("http"):
             continue
-        seen.add(absu)
-        txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True) or a.get("title") or a.get("aria-label") or "")
-        pg.links.append((absu, txt[:120]))
+        opts = [a.get_text(" ", strip=True), a.get("title") or "", a.get("aria-label") or ""]
+        txt = re.sub(r"\s+", " ", max(opts, key=len))[:120]
+        if absu in seen:      # the same target linked twice (image + title): keep the richer anchor text
+            if len(txt) > len(seen[absu][1]):
+                pg.links[seen[absu][0]] = (absu, txt)
+                seen[absu] = (seen[absu][0], txt)
+            continue
+        seen[absu] = (len(pg.links), txt)
+        pg.links.append((absu, txt))
     for t in soup(DROP_TAGS):
         t.decompose()
     for t in soup.find_all(True):
@@ -202,6 +208,20 @@ def fetch(url: str, timeout: float = 6.0) -> Page:
                 break
         r.close()
         if r.status_code >= 400:
+            # some sites redirect https -> http (or drop the slash) and then fail; retry the https / slash form once
+            alt = None
+            if r.url.startswith("http://") and url.startswith("https://"):
+                alt = "https://" + r.url[7:]
+            elif not url.endswith("/") and "?" not in url:
+                alt = url + "/"
+            if alt and alt != url and not getattr(fetch, "_retry", False):
+                fetch._retry = True
+                try:
+                    pg = fetch(alt, timeout)
+                finally:
+                    fetch._retry = False
+                pg.url = url
+                return pg
             return Page(url=url)
         ctype = r.headers.get("content-type", "").lower()
         if "pdf" in ctype or data[:5] == b"%PDF-":
@@ -317,7 +337,7 @@ def search(q: str, deadline: float, keywords: list[str] | None = None) -> list[s
             if i < len(L):
                 u = L[i]
                 key = u.rstrip("/")
-                if key in seen or re.search(r"(youtube|facebook|instagram|tiktok|pinterest|linkedin|x)\.com/", u):
+                if key in seen or re.search(r"(youtube|facebook|instagram|tiktok|pinterest|linkedin|x)\.com/|/wiki/(Special|Talk|Template|Help|Wikipedia|File|Category):|[?&]action=edit", u):
                     continue
                 seen.add(key)
                 out.append(u)

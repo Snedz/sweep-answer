@@ -1,0 +1,10 @@
+{"note": "Live navigation set: a start URL is given and the answer is on that page or one or two clicks away. Public scraping sandboxes, stable values.",
+ "questions": [
+  {"question": "What is the price of A Light in the Attic?", "url": "https://books.toscrape.com/", "answer": ["£51.77"], "cite": "a-light-in-the-attic_1000/index.html"},
+  {"question": "How many copies of Tipping the Velvet are available in stock?", "url": "https://books.toscrape.com/", "answer": ["20"], "cite": "tipping-the-velvet_999/index.html"},
+  {"question": "Who said \"The world as we have created it is a process of our thinking\"?", "url": "https://quotes.toscrape.com/", "answer": ["Albert Einstein"]},
+  {"question": "When was Albert Einstein born?", "url": "https://quotes.toscrape.com/", "answer": ["March 14, 1879"], "cite": "author/Albert-Einstein"},
+  {"question": "What is the capital of Andorra?", "url": "https://www.scrapethissite.com/pages/simple/", "answer": ["Andorra la Vella"]},
+  {"question": "What is the population of Andorra?", "url": "https://www.scrapethissite.com/pages/simple/", "answer": ["84000", "84,000"]},
+  {"question": "What is the phone number of the Zorblat embassy on Mars?", "url": "https://www.scrapethissite.com/pages/simple/", "answer": [""], "cite": ""}
+ ]}

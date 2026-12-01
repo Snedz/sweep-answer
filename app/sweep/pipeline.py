@@ -38,7 +38,7 @@ def _rank_links(pg: W.Page, q: X.Q, k: int = 5, same_site=True) -> list[str]:
     for u, a in pg.links:
         if same_site and _site(u).split(".")[-2:] != base.split(".")[-2:]:
             continue
-        if re.search(r"\.(jpg|jpeg|png|gif|svg|zip|mp4|mp3|webp|css|js)(\?|$)", u, re.I):
+        if re.search(r"\.(jpg|jpeg|png|gif|svg|zip|mp4|mp3|webp|css|js)(\?|$)|/(login|signin|sign-in|register|cart|checkout)\b|/wiki/(Special|Talk|Template|Help|File|Category):|[?&]action=edit", u, re.I):
             continue
         words = set(X.tok(a + " " + up.unquote(up.urlparse(u).path).replace("/", " ").replace("-", " ").replace("_", " ")))
         s = 2.0 * len(words & terms) + 1.0 * len(words & hint)
@@ -91,6 +91,30 @@ def _clean_answer(a: str, q: X.Q, text: str) -> str:
     return a
 
 
+def _entity_links(pg: W.Page, q: X.Q, k: int = 3) -> list[str]:
+    """Links whose anchor text names the thing the question is about ("A Light in the Attic", "Albert Einstein"):
+    the detail page is the canonical source, so read it even when the listing already shows a value."""
+    qtok = set(X.tok(q.text))
+    out = []
+    for u, a in pg.links:
+        at = [t for t in X.tok(a) if len(t) > 1]
+        if len(at) >= 2 and all(t in qtok for t in at):
+            out.append((len(at), u))
+    out.sort(key=lambda x: -x[0])
+    return list(dict.fromkeys(u for _, u in out))[:k]
+
+
+def _weak(ranked, q: X.Q) -> bool:
+    """True when the best passages do not look like they hold the answer: no typed value, or most question words missing."""
+    if not ranked or ranked[0][0] < 2.0:
+        return True
+    if q.kind != "text" and not any(c for _, _, _, c in ranked[:3]):
+        return True
+    qs = {_stem(t) for t in q.terms}
+    best_cov = max(len({_stem(w) for w in X.tok(t)} & qs) / (len(qs) or 1) for _, _, t, _ in ranked[:3])
+    return best_cov < 0.5
+
+
 def _stem(w: str) -> str:
     return w[:4] if len(w) > 4 else w
 
@@ -115,6 +139,11 @@ def _det_cands(ranked, q: X.Q) -> list:
     for st in qs:
         df = sum(1 for l in all_lines if st in {_stem(w) for w in X.tok(l)})
         wt[st] = math.log(1 + N / (1 + df))
+    unq = re.sub(r'"[^"]*"', " ", q.text)
+    ent = {_stem(w) for ph in re.findall(r"\b(?:[A-Z][\w.+-]*\s?){1,4}", unq[1:]) for w in X.tok(ph)}
+    if len(ent) < len(qs):          # the subject (a name) is all over its own page; the attribute word decides
+        for st in ent & qs:
+            wt[st] *= 0.3
     W_ = lambda ws: sum(wt.get(w, 0) for w in ws & qs)
     found = {}
     top = ranked[0][0] or 1.0
@@ -130,13 +159,18 @@ def _det_cands(ranked, q: X.Q) -> list:
                 continue
             for seg in re.split(r";\s|\s\|\s|\s—\s|(?<=[a-z0-9)])\.\s+(?=[A-Z])", line):
                 sw = {_stem(w) for w in X.tok(seg)}
-                for c in X.candidates(q.kind, seg, q):
+                segc = X.candidates(q.kind, seg, q)
+                for c in segc:
+                    if any(c != o and c in o for o in segc):
+                        continue        # "1879" inside "March 14, 1879": keep the fuller value
                     cw = {_stem(w) for w in X.tok(c)}
                     seg_hit = W_(sw - cw)
-                    sc = line_hit + 1.5 * seg_hit + 0.8 * (s / top) - 0.15 * rank_i
+                    sc = 0.5 * line_hit + 1.5 * seg_hit + 0.8 * (s / top) - 0.15 * rank_i
                     lab = re.match(r"^\s*([^:]{1,40}):\s", seg)
                     if lab and W_({_stem(w) for w in X.tok(lab.group(1))}) > 0:
-                        sc += 3.0      # "Opened: 31 March 1889" -- the label names the attribute asked for
+                        sc += 4.0      # "Opened: 31 March 1889" -- the label names the attribute asked for
+                    if q.kind == "date" and re.fullmatch(r"\d{4}", c):
+                        sc -= 1.5      # a bare year is a weaker answer to "when" than a full date
                     pos = [m.start() for st in qs for m in re.finditer(re.escape(st), seg.lower())]
                     cp = seg.find(c)
                     if pos and cp >= 0:
@@ -171,6 +205,13 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
         for p in pages:
             p.depth, p.rank = 0, 0
         note("seed pages", [p.url for p in pages])
+        ent = [u for p in pages for u in _entity_links(p, q) if u not in {x.url for x in pages}]
+        if ent and end - time.time() > 12:
+            new = W.fetch_many(ent[:3], min(end - 12, time.time() + 5))
+            for p in new:
+                p.depth, p.rank = 1, 0
+            pages += new
+            note("entity pages", [p.url for p in new])
     if not pages and not corpus:
         sq = re.sub(r"\s+", " ", URL_RE.sub("", question)).strip()
         hits = W.search(sq, time.time() + 5, keywords=(q.phrases[:2] + [t for t in q.terms if t not in " ".join(q.phrases).lower()])[:6])
@@ -179,7 +220,7 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
         for p in pages:
             p.rank = hits.index(p.url) if p.url in hits else 5
     ranked = _passages(pages, q)
-    weak = not ranked or not any(c for _, _, _, c in ranked[:3]) or ranked[0][0] < 2.0
+    weak = _weak(ranked, q)
     # navigate one (then two) hops when the start pages do not hold the answer
     hop = 0
     while weak and not corpus and pages and hop < 2 and end - time.time() > 9:
@@ -198,7 +239,7 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
         note(f"hop{hop}", [p.url for p in new])
         pages += new
         ranked = _passages(pages, q)
-        weak = not ranked or not any(c for _, _, _, c in ranked[:3]) or ranked[0][0] < 2.0
+        weak = _weak(ranked, q)
     if not ranked:
         note("no readable pages")
         return {"answer": "", "citations": [], "confidence": 0.0, "trace": trace}
@@ -244,7 +285,7 @@ def answer(question: str, url: str | None = None, corpus: str | None = None, bud
             note("llm error", repr(e)[:200])
             llm = None
     if llm is None and not ans and det:
-        floor = float(os.environ.get("SWEEP_MIN_CONF", "0.4"))
+        floor = float(os.environ.get("SWEEP_MIN_CONF", "0.3"))
         if det_conf >= floor:
             ans, page_i, conf = _clean_answer(det, q, pages[det_i].text), det_i, det_conf
             note("deterministic", ans, det_conf)
