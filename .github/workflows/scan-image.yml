@@ -1,0 +1,153 @@
+name: scan-image
+# Pulls ghcr.io/snedz/sweep-answer:<tag>, verifies the digest, secret-scans
+# our appended layers (plus image config), and optionally makes the package public.
+# The local gh token has no packages scope, so this must run in Actions.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: image tag
+        default: v6
+      digest:
+        description: expected manifest digest (sha256:...)
+        default: sha256:865795280d3584c4ea47477509eb2a93dc44d643acf0ce9a1446cfe0a0b27a24
+      make_public:
+        description: after a clean scan, set GHCR package visibility to public
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  packages: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      IMG: ghcr.io/${{ github.repository_owner }}/sweep-answer:${{ inputs.tag }}
+      EXPECT: ${{ inputs.digest }}
+    steps:
+      - uses: imjasonh/setup-crane@v0.4
+      - name: login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: install scanners
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/gitleaks/gitleaks/master/install.sh | sh -s -- -b /usr/local/bin
+          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh | sh -s -- -b /usr/local/bin
+          gitleaks version
+          trufflehog --version
+      - name: verify digest, dump config, extract our layers
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scan"/{layers,text,reports}
+          GOT=$(crane digest "$IMG")
+          echo "digest=$GOT"
+          echo "DIGEST=$GOT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GOT" != "$EXPECT" ]; then
+            echo "DIGEST MISMATCH: got $GOT expected $EXPECT" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          crane manifest "$IMG" | tee "$RUNNER_TEMP/scan/manifest.json"
+          crane config "$IMG" | tee "$RUNNER_TEMP/scan/config.json"
+          echo "Image config (Env/Cmd/WorkingDir):" >> "$GITHUB_STEP_SUMMARY"
+          jq -c '.config | {Env, Cmd, WorkingDir, User, ExposedPorts, Volumes}' "$RUNNER_TEMP/scan/config.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Last 3 layers are the ones we appended (deps, model, app). Base is 11 layers.
+          jq -r '.layers[].digest' "$RUNNER_TEMP/scan/manifest.json" | tee "$RUNNER_TEMP/scan/all-layers.txt"
+          N=$(wc -l < "$RUNNER_TEMP/scan/all-layers.txt")
+          echo "layer count: $N (expect 14 = 11 base + 3 ours)" | tee -a "$GITHUB_STEP_SUMMARY"
+          tail -n 3 "$RUNNER_TEMP/scan/all-layers.txt" | tee "$RUNNER_TEMP/scan/our-layers.txt"
+          i=0
+          while read -r d; do
+            i=$((i+1))
+            echo "extracting $d"
+            crane blob "$IMG@$d" > "$RUNNER_TEMP/scan/layers/L$i.tgz"
+            ls -lh "$RUNNER_TEMP/scan/layers/L$i.tgz"
+            mkdir -p "$RUNNER_TEMP/scan/layers/L$i"
+            # list always; unpack text-first to keep the 7.6G model layer manageable
+            gzip -dc "$RUNNER_TEMP/scan/layers/L$i.tgz" | tar -t > "$RUNNER_TEMP/scan/layers/L$i.list"
+            wc -l "$RUNNER_TEMP/scan/layers/L$i.list"
+            gzip -dc "$RUNNER_TEMP/scan/layers/L$i.tgz" | tar -x -C "$RUNNER_TEMP/scan/layers/L$i" \
+              --wildcards --wildcards-match-slash --ignore-failed-read \
+              --exclude='*.safetensors' --exclude='*.bin' --exclude='*.pt' --exclude='*.pth' \
+              --exclude='*.onnx' --exclude='*.so' --exclude='*.a' --exclude='*.o' \
+              --exclude='*.whl' --exclude='*.pyc' || true
+          done < "$RUNNER_TEMP/scan/our-layers.txt"
+          # also keep the config JSON for scanners
+          cp "$RUNNER_TEMP/scan/config.json" "$RUNNER_TEMP/scan/text/image-config.json"
+      - name: gitleaks + trufflehog + PII / internals
+        id: scanners
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/scan"
+          FAIL=0
+          # Scan unpacked text/code from our 3 layers plus image config
+          gitleaks dir "$ROOT/layers" --no-banner -v --report-path "$ROOT/reports/gitleaks.json" --report-format json \
+            || { echo "GITLEAKS FOUND LEAKS"; FAIL=1; }
+          gitleaks dir "$ROOT/text" --no-banner -v --report-path "$ROOT/reports/gitleaks-config.json" --report-format json \
+            || { echo "GITLEAKS FOUND LEAKS IN CONFIG"; FAIL=1; }
+          trufflehog filesystem "$ROOT/layers" "$ROOT/text" --no-update --results=verified,unknown,unverified --json \
+            > "$ROOT/reports/trufflehog.json" || true
+          # trufflehog writes one JSON object per finding plus a summary line
+          if jq -e 'select(.Verified==true or .verification=="unverified" or (.SourceMetadata!=null and .DetectorName!=null and .Raw!=null))' "$ROOT/reports/trufflehog.json" >/dev/null 2>&1; then
+            echo "TRUFFLEHOG REPORTED FINDINGS"
+            jq -c 'select(.DetectorName!=null) | {detector:.DetectorName, verified:.Verified, file:.SourceMetadata.Data.Filesystem.file}' "$ROOT/reports/trufflehog.json" | tee "$ROOT/reports/trufflehog-findings.txt"
+            FAIL=1
+          fi
+          {
+            echo "======= emails ======="
+            grep -RInE --binary-files=without-match '[[:alnum:]._%+-]+@[[:alnum:].-]+\.[A-Za-z]{2,}' "$ROOT/layers" "$ROOT/text" \
+              | grep -vE 'example\.com|noreply|placeholder|users\.noreply|invalid|foo@|bar@|test@|dummy@' || true
+            echo "======= program 67 / internals ======="
+            grep -RInE --binary-files=without-match -i 'program.?67|missionwinning|mission.winning|snedz.?os|p67-|live.?brain' "$ROOT/layers" "$ROOT/text" || true
+            echo "======= private keys ======="
+            grep -RInE --binary-files=without-match 'BEGIN (RSA |OPENSSH |EC |DSA |PGP )?PRIVATE' "$ROOT/layers" "$ROOT/text" || true
+            echo "======= home / key paths ======="
+            grep -RInE --binary-files=without-match '/home/[^/]+/|/root/\.ssh|/Users/|id_rsa' "$ROOT/layers" "$ROOT/text" \
+              | grep -vE 'home/runner|github.com|placeholder' || true
+          } | tee "$ROOT/reports/pii.txt"
+          if grep -E 'BEGIN .+PRIVATE|program.?67|missionwinning|mission.winning' -i "$ROOT/reports/pii.txt"; then
+            echo "PII / internals findings"
+            FAIL=1
+          fi
+          # Flag leftover real-looking emails (the header lines "======= emails ======" are fine)
+          if awk '/^======= emails =======/{p=1;next}/^======= /{p=0} p && NF' "$ROOT/reports/pii.txt" | grep -q .; then
+            echo "EMAIL FINDINGS"
+            FAIL=1
+          fi
+          echo "FAIL=$FAIL" >> "$GITHUB_STEP_SUMMARY"
+          echo "fail=$FAIL" >> "$GITHUB_OUTPUT"
+          if [ "$FAIL" != "0" ]; then
+            exit 1
+          fi
+          echo "SCAN CLEAN" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-scan-v6
+          path: |
+            ${{ runner.temp }}/scan/reports/**
+            ${{ runner.temp }}/scan/manifest.json
+            ${{ runner.temp }}/scan/config.json
+            ${{ runner.temp }}/scan/our-layers.txt
+            ${{ runner.temp }}/scan/layers/*.list
+      - name: make GHCR package public
+        if: ${{ success() && inputs.make_public }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PKG=sweep-answer
+          echo "Attempting to set package $PKG visibility to public"
+          # Preferred endpoint for a user-owned package (GitHub REST).
+          if gh api --method PATCH "/user/packages/container/${PKG}/visibility" -f visibility=public; then
+            echo "PATCH /user/packages/container/${PKG}/visibility succeeded" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif gh api --method PATCH "/user/packages/container/${PKG}" -f visibility=public; then
+            echo "PATCH /user/packages/container/${PKG} succeeded" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "API could not change visibility with GITHUB_TOKEN. Exact manual step:" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  gh auth refresh -s write:packages,read:packages,repo" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  gh api --method PATCH /user/packages/container/sweep-answer/visibility -f visibility=public" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "  UI: https://github.com/users/Snedz/packages/container/sweep-answer/settings" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          gh api "/user/packages/container/${PKG}" --jq '{name,visibility,html_url}' | tee -a "$GITHUB_STEP_SUMMARY"
